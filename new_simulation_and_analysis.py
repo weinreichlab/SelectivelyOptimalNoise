@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 # %% [markdown]
 # # Wright–Fisher simulation vs. theory: probability and time of fixation
 #
@@ -8,7 +9,9 @@
 # | 3 | selection coefficient *s* | mean generations to fixation (given fixation) | *N* | TF formulas |
 # | 4 | population size *N* | mean generations to fixation (given fixation) | *s* | TF formulas |
 #
-# Each graph is drawn four times, once per starting count: 1 individual, 1 %, 5 % and 10 % of N.
+# Each graph is drawn six times, once per starting count: 1, 5 and 10 individuals, and 1 %, 5 % and 10 % of N.
+#
+# A fixed-count start (1, 5 or 10 individuals) is used at every population size N larger than that count.
 #
 # **Starting frequency is held exactly constant.** A percentage start is only used at population sizes
 # where it is a whole number of individuals:
@@ -73,6 +76,8 @@ SHOW_INDIVIDUAL_FIGURES = True
 
 START_COUNTS = {
     "1 individual":      ("count", 1),
+    "5 individuals":     ("count", 5),
+    "10 individuals":    ("count", 10),
     "1% of population":  ("frac", 0.01),
     "5% of population":  ("frac", 0.05),
     "10% of population": ("frac", 0.10),
@@ -89,17 +94,20 @@ SEL_SWEEP_S = np.concatenate([[-0.02, -0.01, -0.005, -0.002], [0.0], np.geomspac
 SEL_SWEEP_N = [100, 300, 3000]
 THEORY_POINTS_S = 160
 
-# Noise control
-REPLICATE_RULE = "target_rse"
-TARGET_RSE = 0.05
-TF_CV = 0.6
+# Sampling noise control
+# "fixed_fixations": runs = TARGET_FIXATIONS / P(fixation), so every point is expected to give the same
+# number of fixations (P = 0.5 -> 2,000 runs; P = 0.01 -> 100,000 runs). Older rules kept as options.
+REPLICATE_RULE = "fixed_fixations"      # or "target_rse" / "linear_in_N"
+TARGET_FIXATIONS = 100000
+TARGET_RSE = 0.001                       # used by "target_rse" and by the Fisher's-theorem test (Graph 7)
+TF_CV = 0.6                             # used by "target_rse" only
 LINEAR_RUNS_PER_INDIVIDUAL = 50
 MIN_RUNS = 500
-MAX_RUNS = 2_000_000
+MAX_RUNS = 10_000_000                   # above every neutral point (max N/i0 x 1000 = 7,000,000)
 MIN_EXPECTED_FIXATIONS = 5
 SIM_CHUNK = 250_000
 
-EXACT_N_MAX = 2000
+EXACT_N_MAX = 7000
 
 if QUICK_TEST:
     POP_N_MAX = 2000
@@ -108,11 +116,17 @@ if QUICK_TEST:
     SEL_SWEEP_N = [100, 300]
     THEORY_POINTS_S = 40
     TARGET_RSE = 0.25
-    MIN_RUNS, MAX_RUNS = 100, 50_000
+    TARGET_FIXATIONS = 50
+    MIN_RUNS, MAX_RUNS = 100, 100_000
     EXACT_N_MAX = 500
+    TARGET_RSE = 0.01
 
 os.makedirs(OUT_DIR, exist_ok=True)
-LOSS_ONLY_RUNS = max(MIN_RUNS, int(np.ceil(TF_CV ** 2 / TARGET_RSE ** 2)))   # for points where fixation is unreachable
+# for points where fixation is unreachable (loss probability ~ 1): same number of expected events, as losses
+if REPLICATE_RULE == "fixed_fixations":
+    LOSS_ONLY_RUNS = TARGET_FIXATIONS
+else:
+    LOSS_ONLY_RUNS = max(MIN_RUNS, int(np.ceil(TF_CV ** 2 / TARGET_RSE ** 2)))
 
 
 def start_fraction(spec):
@@ -355,7 +369,10 @@ def moran_chain(N, s):
 
 def attach_exact(k, ana, exact):
     N, s, i0 = k
-    ex = exact.get((N, s))
+    # Only chains with N <= EXACT_N_MAX count as "exact". A cache written with a larger EXACT_N_MAX
+    # (or a full run's cache reused in QUICK_TEST) can hold chains above the current limit; using those
+    # put deviation curves and points inside the grey "no exact chain" box of graphs 2 and 4.
+    ex = exact.get((N, s)) if N <= EXACT_N_MAX else None
     pf_ex = float(ex[0][i0 - 1]) if ex is not None else np.nan
     tf_ex = float(ex[1][i0 - 1]) if ex is not None else np.nan
     tl_ex = float(ex[2][i0 - 1]) if (ex is not None and len(ex) > 2) else np.nan
@@ -379,25 +396,35 @@ def attach_exact(k, ana, exact):
     return {"pf": pf, "tf": tf, "tl": tl}
 
 # %% [markdown]
-# ## 3. Holding noise constant
+# ## 3. Holding sampling noise constant
 #
 # For each simulated point, the number of replicates is chosen before simulating, from the predicted
-# fixation probability $p$, so that every point has the same relative standard error $\varepsilon$:
+# fixation probability $p$ (exact chain where available, otherwise the $\ln(1+s)$ diffusion). The number of
+# runs is the reciprocal of $p$ times `TARGET_FIXATIONS` = 1000, so every point is expected to give
+# 1000 fixations:
 #
-# $$n=\max\!\left(\frac{1-p}{p\,\varepsilon^{2}},\ \frac{\mathrm{CV}_T^{2}}{p\,\varepsilon^{2}}\right)$$
+# $$n=\frac{1000}{p}$$
 #
-# For a neutral allele this gives $n \approx N/(i_0\varepsilon^2)$, i.e. replicates proportional to $N$.
+# For example, $p = 0.5$ gives 2000 runs and $p = 0.01$ gives 100 000 runs. For a neutral allele
+# $p = i_0/N$, so $n = 1000\,N/i_0$.
+#
+# Because every point rests on about 1000 fixations, the sampling noise is the same at every point:
+# - Mean fixation time: relative SE $= \mathrm{CV}_T/\sqrt{1000}$.
+# - Fixation probability: relative SE $= \sqrt{(1-p)/1000} \le 3.2\,\%$.
 #
 # **Caps and skipped points**
-# - Points that hit `MAX_RUNS` are drawn as hollow markers (noise target not met).
-# - Points expected to give fewer than `MIN_EXPECTED_FIXATIONS` fixations are not simulated.
+# - Points that hit `MAX_RUNS` are drawn as hollow markers (sampling noise target not met).
+# - Points expected to give fewer than `MIN_EXPECTED_FIXATIONS` fixations are not simulated for fixation.
+#   Only 1000 loss-only runs are done there, for the time-to-loss graphs.
 
 # %%
 def choose_num_runs(N, i0, p_pred):
-    if REPLICATE_RULE == "linear_in_N":
+    p = float(np.clip(p_pred, 1e-300, 1.0))
+    if REPLICATE_RULE == "fixed_fixations":
+        n = TARGET_FIXATIONS / p            # expected fixations = n * p = TARGET_FIXATIONS
+    elif REPLICATE_RULE == "linear_in_N":
         n = LINEAR_RUNS_PER_INDIVIDUAL * N
     else:
-        p = float(np.clip(p_pred, 1e-300, 1.0))
         n = max((1 - p) / (p * TARGET_RSE ** 2), TF_CV ** 2 / (p * TARGET_RSE ** 2))
     capped = n > MAX_RUNS
     return int(np.clip(np.ceil(n), MIN_RUNS, MAX_RUNS)), bool(capped)
@@ -498,6 +525,12 @@ if REUSE_CACHE and os.path.exists(CACHE_FILE):
     with open(CACHE_FILE, "rb") as fh:
         cache = pickle.load(fh)
     EXACT, RESULTS, ANALYTIC = cache.get("exact", {}), cache.get("results", {}), cache.get("analytic", {})
+    # drop cached chains above the current EXACT_N_MAX: no exact reference may exist there
+    stale = [key for key in EXACT if key[0] > EXACT_N_MAX]
+    for key in stale:
+        del EXACT[key]
+    if stale:
+        print(f"Ignored {len(stale)} cached exact chains with N > EXACT_N_MAX = {EXACT_N_MAX}")
     print(f"Loaded cache: {len(EXACT)} exact chains, {len(ANALYTIC)} analytic points, {len(RESULTS)} simulated points")
 
 # 5a. exact Markov chains (one solve per (N, s) gives every i0)
@@ -963,11 +996,13 @@ def formula_handles(quantity, used):
     hs = [Line2D([], [], color=st["color"], lw=3, label=st["label"] + "\n" + textwrap.fill(
                     "Source: " + SOURCES[quantity][fk], 95, subsequent_indent="    "))
           for fk, st in FORMULAS[quantity].items() if fk in used]
-    target = f"target RSE {TARGET_RSE:.0%}" if REPLICATE_RULE == "target_rse" else f"{LINEAR_RUNS_PER_INDIVIDUAL}·N runs"
+    target = {"fixed_fixations": f"runs = {TARGET_FIXATIONS:,} / P(fixation)",
+              "target_rse": f"target RSE {TARGET_RSE:.0%}",
+              "linear_in_N": f"{LINEAR_RUNS_PER_INDIVIDUAL}·N runs"}[REPLICATE_RULE]
     hs.append(Line2D([], [], color=SIM_COLOR, ls="none", marker="o", alpha=SIM_ALPHA,
                      label=f"Simulation ± 1 SE ({target}); marker shape = series"))
     hs.append(Line2D([], [], color=SIM_COLOR, ls="none", marker="o", mfc="white",
-                     label=f"Simulation, run cap {MAX_RUNS:,} reached (noise target not met)"))
+                     label=f"Simulation, run cap {MAX_RUNS:,} reached (sampling noise target not met)"))
     return hs
 
 
@@ -995,7 +1030,7 @@ def replicate_note(rep_info):
 
 
 def make_graph(number, quantity, sweep):
-    """One separate figure per starting count: 4 images per graph, 16 in total."""
+    """One separate figure per starting count: 6 images per graph."""
     vs = "selection coefficient" if sweep == "sel" else "population size"
     stub = f"graph{number}_{quantity}_vs_{'s' if sweep == 'sel' else 'N'}"
     for j, lab in enumerate(START_COUNTS, 1):
@@ -1014,7 +1049,7 @@ def make_graph(number, quantity, sweep):
                  alignment="left")
         ax.set_title(f"Graph {number}.{j}: {QTITLE[quantity]} vs. {vs}\n"
                      f"{ax.get_title()}", fontsize=12)
-        tag = lab.split()[0].replace("%", "pct")
+        tag = lab.replace("% of population", "pct").replace(" ", "_")   # 1_individual, 5_individuals, 1pct, ...
         path = os.path.join(OUT_DIR, f"{stub}_{j}_start_{tag}.png")
         f.savefig(path, dpi=200, bbox_inches="tight")
         if IN_NOTEBOOK and SHOW_INDIVIDUAL_FIGURES:
@@ -1225,7 +1260,7 @@ def make_fft_graph(number=7):
         hs.append(Line2D([], [], color=SIM_COLOR, ls="none", marker="o", alpha=SIM_ALPHA,
                          label=f"Simulation ± 1 SE (target RSE {TARGET_RSE:.0%}); marker shape = series"))
         hs.append(Line2D([], [], color=SIM_COLOR, ls="none", marker="o", mfc="white",
-                         label=f"Simulation, run cap {MAX_RUNS:,} reached (noise target not met)"))
+                         label=f"Simulation, run cap {MAX_RUNS:,} reached (sampling noise target not met)"))
         f.legend(handles=hs, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=2, fontsize=10,
                  title="Colour = formula   ·   each entry: name / equation / population it was designed for",
                  title_fontsize=10.5, labelspacing=1.3, columnspacing=2.5, handlelength=3, borderpad=1.0,
@@ -1239,35 +1274,55 @@ def make_fft_graph(number=7):
 make_fft_graph(7)
 
 # %% [markdown]
-# ## 11. Diagnostic — was the noise actually held constant?
+# ## 11. Diagnostic — was the sampling noise actually held constant?
+#
+# - Left: fixations observed per point. These should scatter around `TARGET_FIXATIONS` (1000) except at capped points.
+# - Middle and right: achieved relative SE of the fixation probability and of the fixation time.
 
 # %%
-markers = ["o", "s", "^", "D"]
-fig, axes = plt.subplots(1, 2, figsize=(15, 5.5))
-for ax, q in zip(axes, ["pf", "tf"]):
+markers = SERIES_MARKERS
+fig, axes = plt.subplots(1, 3, figsize=(19, 5.5))
+for ax, q in zip(axes, ["nfix", "pf", "tf"]):
     for li, (lab, spec) in enumerate(START_COUNTS.items()):
         for si, s in enumerate(POP_SWEEP_S):
-            Ns, rse = [], []
+            Ns, val = [], []
             for N in POP_SIM_N[lab]:
                 k = (int(N), float(s), initial_count(N, spec))
                 r = RESULTS.get(k)
                 if r is None or PLAN[k]["skip"]:
                     continue
+                if q == "nfix":
+                    if r["n_fix"] > 0:
+                        Ns.append(N); val.append(r["n_fix"])
+                    continue
                 v, e = (r["p_hat"], r["p_se"]) if q == "pf" else (r["t_mean"], r["t_se"])
                 if np.isfinite(v) and np.isfinite(e) and v > 0:
-                    Ns.append(N); rse.append(e / v)
-            ax.plot(Ns, rse, ls="none", marker=markers[li], ms=4, color=SERIES_COLORS[si], alpha=0.8)
-    if REPLICATE_RULE == "target_rse":
-        ax.axhline(TARGET_RSE, color="k", ls="--", lw=1)
+                    Ns.append(N); val.append(e / v)
+            ax.plot(Ns, val, ls="none", marker=markers[li % len(markers)], ms=4, color=SERIES_COLORS[si], alpha=0.8)
+    if q == "nfix":
+        if REPLICATE_RULE == "fixed_fixations":
+            ax.axhline(TARGET_FIXATIONS, color="k", ls="--", lw=1, label=f"target: {TARGET_FIXATIONS:,}")
+            ax.legend(fontsize=8, loc="lower left")
+        ax.set_ylabel("Fixations observed per point")
+        ax.set_title("Fixations per point")
+    else:
+        if REPLICATE_RULE == "target_rse":
+            ax.axhline(TARGET_RSE, color="k", ls="--", lw=1)
+        elif REPLICATE_RULE == "fixed_fixations" and q == "pf":
+            ax.axhline(1 / np.sqrt(TARGET_FIXATIONS), color="k", ls="--", lw=1,
+                       label=f"upper bound 1/√{TARGET_FIXATIONS:,}")
+            ax.legend(fontsize=8, loc="lower left")
+        ax.set_ylabel("Achieved relative SE")
+        ax.set_title(f"{QTITLE[q]}: sampling noise per point")
     ax.set_xscale("log"); ax.set_yscale("log")
-    ax.set_xlabel("Population size N"); ax.set_ylabel("Achieved relative SE")
-    ax.set_title(f"{QTITLE[q]}: noise per point")
+    ax.set_xlabel("Population size N")
     ax.grid(True, which="both", ls="--", alpha=0.3)
 handles = [Line2D([], [], color=SERIES_COLORS[i], lw=4, label=f"s = {s:g}") for i, s in enumerate(POP_SWEEP_S)]
-handles += [Line2D([], [], color="k", ls="none", marker=markers[i], label=lab) for i, lab in enumerate(START_COUNTS)]
-fig.legend(handles=handles, loc="lower center", ncol=8, fontsize=9)
-fig.tight_layout(rect=[0, 0.08, 1, 1])
-fig.savefig(os.path.join(OUT_DIR, "diagnostic_noise.png"), dpi=130)
+handles += [Line2D([], [], color="k", ls="none", marker=markers[i % len(markers)], label=lab)
+            for i, lab in enumerate(START_COUNTS)]
+fig.legend(handles=handles, loc="lower center", ncol=6, fontsize=9)
+fig.tight_layout(rect=[0, 0.12, 1, 1])
+fig.savefig(os.path.join(OUT_DIR, "diagnostic_sampling_noise.png"), dpi=130)
 if IN_NOTEBOOK:
     plt.show()
 plt.close(fig)
@@ -1277,5 +1332,30 @@ if skipped:
     print(f"{len(skipped)} points not simulated for fixation (expected < {MIN_EXPECTED_FIXATIONS} fixations even at "
           f"{MAX_RUNS:,} runs; only short loss-only runs were done), e.g.: " + ", ".join(f"(N={N}, s={s:g}, i0={i})" for N, s, i in skipped[:8]))
 print(f"Figures written to {OUT_DIR}")
+
+# %%
+import glob, os
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
+
+pngs = sorted(p for p in glob.glob(os.path.join(OUT_DIR, "*.png"))
+              if os.path.getmtime(p) >= t_start)   # only figures written by this runpdf_path = os.path.join(OUT_DIR, "all_figures_nov_30.pdf")
+
+with PdfPages(pdf_path) as pdf:
+    for p in pngs:
+        img = plt.imread(p)
+        h, w = img.shape[:2]
+        fig = plt.figure(figsize=(w / 200, h / 200), dpi=200)   # page sized to the image
+        ax = fig.add_axes([0, 0, 1, 1])
+        ax.imshow(img)
+        ax.axis("off")
+        pdf.savefig(fig, dpi=200)
+        plt.close(fig)
+
+print(f"Saved {len(pngs)} figures to {pdf_path}")
+
+# %%
+
+# %%
 
 # %%
